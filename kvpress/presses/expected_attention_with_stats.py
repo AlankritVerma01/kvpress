@@ -55,11 +55,11 @@ class ExpectedAttentionStatsPress(ExpectedAttentionPress):
     mu: torch.Tensor = field(init=False, default=None)  # initialized in post_init_from_model
     cov: torch.Tensor = field(init=False, default=None)  # initialized in post_init_from_model
 
-    def get_query_statistics(self, module: nn.Module, hidden_states: torch.Tensor):
+    def get_query_statistics(self, module: nn.Module, hidden_states: torch.Tensor, future_start: int | None = None):
         """
         Override the parent method to use the pre-computed query statistics.
         """
-        q_len = hidden_states.shape[1]
+        q_len = hidden_states.shape[1] if future_start is None else future_start
         layer_idx = module.layer_idx
         mu, cov = self.apply_avg_rope(module, self.mu[layer_idx], self.cov[layer_idx], q_len)  # type: ignore
         return mu.unsqueeze(0), cov.unsqueeze(0)

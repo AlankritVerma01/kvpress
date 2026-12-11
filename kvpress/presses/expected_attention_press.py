@@ -59,12 +59,12 @@ class ExpectedAttentionPress(ScorerPress):
     use_vnorm: bool = True
     epsilon: float = 0.0
 
-    def get_query_statistics(self, module: nn.Module, hidden_states: torch.Tensor):
+    def get_query_statistics(self, module: nn.Module, hidden_states: torch.Tensor, future_start: int | None = None):
         """
         Compute the mean and covariance matrix of the queries
         """
 
-        q_len = hidden_states.shape[1]
+        q_len = hidden_states.shape[1] if future_start is None else future_start
 
         # Remove first hidden_states that likely contain outliers
         h = hidden_states[:, self.n_sink :]
@@ -98,7 +98,7 @@ class ExpectedAttentionPress(ScorerPress):
         cov : torch.Tensor
             The covariance matrix of the queries.
         q_len : int
-            The length of the queries.
+            The first future RoPE position.
 
         Returns
         -------
@@ -123,6 +123,19 @@ class ExpectedAttentionPress(ScorerPress):
             cov = torch.matmul(R, torch.matmul(cov, R.T))
         return mu, cov
 
+    @staticmethod
+    def _future_start_from_positions(kwargs: dict) -> int:
+        """Return the next logical position for the shared rotation matrix."""
+        positions = kwargs.get("position_ids")
+        if positions is None or positions.ndim != 2 or positions.numel() == 0:
+            raise ValueError("Expected Attention requires nonempty logical position_ids [batch, tokens]")
+        if positions.dtype not in (torch.int32, torch.int64):
+            raise ValueError("Logical position_ids must have an integer dtype")
+        endpoints = positions[:, -1]
+        if endpoints.numel() > 1 and torch.any(endpoints != endpoints[0]):
+            raise ValueError("Expected Attention requires a shared final position across the batch")
+        return int(endpoints[0].item()) + 1
+
     def score(
         self,
         module: nn.Module,
@@ -139,7 +152,9 @@ class ExpectedAttentionPress(ScorerPress):
         values = values[:, :, self.n_sink :]
 
         # Compute query statistics
-        mean_query, cov_query = self.get_query_statistics(module, hidden_states)
+        mean_query, cov_query = self.get_query_statistics(
+            module, hidden_states, future_start=self._future_start_from_positions(kwargs)
+        )
 
         # Compute scores
         bsz, num_key_value_heads, q_len, d = keys.shape
